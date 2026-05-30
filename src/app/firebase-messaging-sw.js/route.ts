@@ -27,11 +27,14 @@ messaging.onBackgroundMessage(function (payload) {
   const data = payload.data || {};
   const notif = payload.notification || {};
   const title = notif.title || data.title || 'Paeonia';
+  // Her mesaj icin benzersiz tag — eski sabit 'paeonia-message' tag
+  // arka arkaya gelen bildirimleri collapse ediyordu.
+  const tag = data.messageId || ('paeonia-' + Date.now());
   const options = {
     body: notif.body || data.body || 'Bahçede yeni bir fısıltı…',
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
-    tag: 'paeonia-message',
+    tag: tag,
     renotify: true,
     data: data,
   };
