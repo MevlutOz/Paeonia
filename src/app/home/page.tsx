@@ -8,12 +8,15 @@ import { onUser, signOut } from "@/lib/auth";
 import { isAllowedUid } from "@/lib/firebase";
 import { prewarmMessages } from "@/lib/hooks/useMessages";
 import { reportRouteReady } from "@/lib/telemetry/events";
+import { useEnsureFcmToken } from "@/lib/fcm";
 import { PeonyIcon } from "@/components/PeonyIcon";
+import { NotificationBanner } from "@/components/NotificationBanner";
 
 export default function HomePage() {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [checked, setChecked] = useState(false);
+  useEnsureFcmToken(user?.uid);
 
   useEffect(() => {
     const unsub = onUser((u) => {
@@ -85,6 +88,8 @@ export default function HomePage() {
       <p className="relative font-sans text-aphrodite-dark/65 mt-2">
         Gizli bahçemize hoş geldin. Bugün ne yapalım?
       </p>
+
+      <NotificationBanner uid={user.uid} />
 
       <div className="relative flex-1 flex flex-col justify-center gap-4 py-8">
         <Link

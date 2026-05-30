@@ -7,6 +7,7 @@ import { onUser } from "@/lib/auth";
 import { isAllowedUid } from "@/lib/firebase";
 import { subscribeMessages, toggleFavorite } from "@/lib/messages";
 import { reportRouteReady } from "@/lib/telemetry/events";
+import { useEnsureFcmToken } from "@/lib/fcm";
 import type { Message, PhotoVariants } from "@/lib/types";
 import { useMedia } from "@/lib/hooks/useMedia";
 import { PeonyIcon } from "@/components/PeonyIcon";
@@ -75,6 +76,7 @@ export default function AlbumPage() {
     poster?: string | null;
   } | null>(null);
   const routeReadyFired = useRef(false);
+  useEnsureFcmToken(user?.uid);
 
   useEffect(() => {
     const unsub = onUser((u) => {

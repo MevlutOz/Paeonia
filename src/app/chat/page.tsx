@@ -13,7 +13,7 @@ import {
 } from "@/lib/messages";
 import { uploadDataUrl, uploadPhotoVariants, uploadVideo } from "@/lib/storage";
 import type { PhotoVariants } from "@/lib/types";
-import { maybeRegisterFcm } from "@/lib/fcm";
+import { useEnsureFcmToken } from "@/lib/fcm";
 import { useMessages } from "@/lib/hooks/useMessages";
 import { reportRouteReady } from "@/lib/telemetry/events";
 import { MessageList } from "@/components/MessageList";
@@ -35,9 +35,9 @@ export default function ChatPage() {
     poster?: string | null;
   } | null>(null);
   const [bootChecked, setBootChecked] = useState(false);
-  const fcmAsked = useRef(false);
   const routeReadyFired = useRef(false);
   const { partnerOnline } = usePresence(user?.uid ?? null);
+  useEnsureFcmToken(user?.uid);
 
   useEffect(() => {
     const unsub = onUser((u) => {
@@ -64,16 +64,6 @@ export default function ChatPage() {
     const partner = messages.find((m) => m.senderId !== user.uid && !m.isRead);
     if (partner) void markAllReadFrom(partner.senderId).catch(() => {});
   }, [messages, user]);
-
-  // Ask FCM permission once after login
-  useEffect(() => {
-    if (!user || fcmAsked.current) return;
-    fcmAsked.current = true;
-    const t = setTimeout(() => {
-      void maybeRegisterFcm(user.uid).catch(() => {});
-    }, 1500);
-    return () => clearTimeout(t);
-  }, [user]);
 
   async function handleText(text: string) {
     if (!user) return;
