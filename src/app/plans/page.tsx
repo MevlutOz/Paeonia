@@ -12,6 +12,7 @@ import {
   deletePlan,
 } from "@/lib/plans";
 import { reportRouteReady } from "@/lib/telemetry/events";
+import { useEnsureFcmToken } from "@/lib/fcm";
 import type { Plan } from "@/lib/types";
 import { PeonyIcon } from "@/components/PeonyIcon";
 
@@ -125,6 +126,7 @@ export default function PlansPage() {
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState("");
   const [adding, setAdding] = useState(false);
+  useEnsureFcmToken(user?.uid);
 
   useEffect(() => {
     if (!user) return;
