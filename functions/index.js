@@ -20,10 +20,13 @@ const ALLOWED_UIDS = [
 ];
 
 const PREVIEWS = {
-  text: (msg) => msg.content?.slice(0, 80) ?? "Yeni mesaj",
-  drawing: () => "Sana bir çizim bıraktı 🌸",
-  photo: () => "Bir an gönderdi…",
+  text: (msg) => (msg.content?.slice(0, 80) || "Yeni mesaj"),
+  drawing: () => "🌸 sana bir çizim bıraktı",
+  photo: () => "📷 bir an gönderdi",
+  video: () => "🎬 bir an kaydetti",
+  music: () => "🎵 bir mırıltı gönderdi",
 };
+const PREVIEW_FALLBACK = (msg) => msg.content?.slice(0, 80) || "Yeni bir fısıltı";
 
 exports.onNewMessage = onDocumentCreated("messages/{messageId}", async (event) => {
   const snap = event.data;
@@ -43,7 +46,7 @@ exports.onNewMessage = onDocumentCreated("messages/{messageId}", async (event) =
   const senderDoc = await admin.firestore().collection("users").doc(msg.senderId).get();
   const senderName = senderDoc.data()?.displayName || "Sevgili";
 
-  const body = (PREVIEWS[msg.type] || PREVIEWS.text)(msg);
+  const body = (PREVIEWS[msg.type] || PREVIEW_FALLBACK)(msg);
 
   await Promise.all(
     recipients.map(async (r) => {
@@ -58,13 +61,20 @@ exports.onNewMessage = onDocumentCreated("messages/{messageId}", async (event) =
             type: msg.type || "text",
             senderId: msg.senderId,
             messageId: snap.id,
+            // Foreground client SW.showNotification icin de body kullansin
+            title: senderName,
+            body,
           },
           webpush: {
             fcmOptions: { link: "/chat" },
             notification: {
               icon: "/icons/icon-192.png",
               badge: "/icons/icon-192.png",
-              tag: "paeonia-message",
+              // Her mesaj icin benzersiz tag — eski tek-tag tum bildirimleri
+              // collapse ediyordu (birden cok mesaj geldiyse sadece son birini
+              // gosteriyordu).
+              tag: snap.id,
+              renotify: true,
             },
           },
         });
