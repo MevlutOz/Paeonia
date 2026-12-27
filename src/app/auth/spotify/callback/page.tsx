@@ -10,6 +10,7 @@ import {
   cacheAccessToken,
   exchangeCode,
 } from "@/lib/spotify/auth";
+import { setSession } from "@/lib/spotify/session";
 import { PeonyIcon } from "@/components/PeonyIcon";
 
 /**
@@ -88,6 +89,11 @@ function CallbackInner() {
           { merge: true },
         );
         cacheAccessToken(tokens.access_token, tokens.expires_in);
+        setSession({
+          status: "connected",
+          accessToken: tokens.access_token,
+          error: null,
+        });
         router.replace(returnTo);
       } catch (e) {
         const msg = e instanceof Error ? e.message : "Bilinmeyen hata";

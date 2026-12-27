@@ -1,104 +1,45 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { doc, setDoc } from "firebase/firestore";
 import { useAuthUser } from "./useAuthUser";
 import { firestore } from "./firebase";
+import { clearAccessToken, login } from "./spotify/auth";
 import {
-  cacheAccessToken,
-  clearAccessToken,
-  login,
-  readAccessToken,
-  refresh,
-} from "./spotify/auth";
+  getServerSession,
+  getSession,
+  initSession,
+  setSession,
+  subscribeSession,
+} from "./spotify/session";
 
-export type SpotifyAuthStatus =
-  | "loading"
-  | "disconnected"
-  | "connecting"
-  | "connected"
-  | "error";
-
-interface State {
-  status: SpotifyAuthStatus;
-  accessToken: string | null;
-  error: string | null;
-}
+export type { SpotifyAuthStatus } from "./spotify/session";
 
 /**
- * Tracks the current user's Spotify connection state.
- * - On mount: reads refresh token from Firestore, refreshes access token if needed.
- * - login(): redirects to Spotify (never returns).
- * - logout(): clears access token + Firestore refresh token field.
+ * Current user's Spotify connection. All callers share one session
+ * (see spotify/session.ts), so the token is refreshed once, not per component.
  */
 export function useSpotifyAuth() {
   const { user, checked } = useAuthUser();
-  const [state, setState] = useState<State>({
-    status: "loading",
-    accessToken: null,
-    error: null,
-  });
+  const state = useSyncExternalStore(
+    subscribeSession,
+    getSession,
+    getServerSession,
+  );
 
   useEffect(() => {
-    if (!checked) return;
-    if (!user) {
-      setState({ status: "disconnected", accessToken: null, error: null });
-      return;
-    }
-
-    let cancelled = false;
-    (async () => {
-      try {
-        const cached = readAccessToken();
-        if (cached) {
-          if (!cancelled)
-            setState({ status: "connected", accessToken: cached, error: null });
-          return;
-        }
-        const snap = await getDoc(doc(firestore(), "users", user.uid));
-        const refreshToken = snap.data()?.spotifyRefreshToken as
-          | string
-          | undefined;
-        if (!refreshToken) {
-          if (!cancelled)
-            setState({
-              status: "disconnected",
-              accessToken: null,
-              error: null,
-            });
-          return;
-        }
-        const tokens = await refresh(refreshToken);
-        cacheAccessToken(tokens.access_token, tokens.expires_in);
-        // Spotify may rotate refresh tokens — persist if changed.
-        if (tokens.refresh_token && tokens.refresh_token !== refreshToken) {
-          await setDoc(
-            doc(firestore(), "users", user.uid),
-            { spotifyRefreshToken: tokens.refresh_token },
-            { merge: true },
-          );
-        }
-        if (!cancelled)
-          setState({
-            status: "connected",
-            accessToken: tokens.access_token,
-            error: null,
-          });
-      } catch (e) {
-        if (cancelled) return;
-        const msg = e instanceof Error ? e.message : "Spotify bağlanamadı";
-        setState({ status: "error", accessToken: null, error: msg });
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
+    if (checked) initSession(user?.uid ?? null);
   }, [user, checked]);
 
   const startLogin = useCallback(() => {
-    setState((s) => ({ ...s, status: "connecting" }));
-    void login(window.location.pathname);
+    setSession({ status: "connecting", accessToken: null, error: null });
+    login(window.location.pathname).catch((e) => {
+      setSession({
+        status: "error",
+        accessToken: null,
+        error: e instanceof Error ? e.message : "Spotify'a bağlanılamadı",
+      });
+    });
   }, []);
 
   const logout = useCallback(async () => {
@@ -110,7 +51,7 @@ export function useSpotifyAuth() {
         { merge: true },
       );
     }
-    setState({ status: "disconnected", accessToken: null, error: null });
+    setSession({ status: "disconnected", accessToken: null, error: null });
   }, [user]);
 
   return {

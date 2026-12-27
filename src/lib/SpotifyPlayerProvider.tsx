@@ -11,10 +11,17 @@ import {
 import { useSpotifyAuth } from "./useSpotifyAuth";
 import {
   createPlayer,
+  loadSdk,
   startPlayback,
   transferPlayback,
   type SpotifyPlayer,
 } from "./spotify/player";
+import { getValidToken } from "./spotify/session";
+
+const READY_TIMEOUT_MS = 10_000;
+const AUDIBLE_TIMEOUT_MS = 4_000;
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 interface PlayerCtx {
   ready: boolean;
@@ -46,9 +53,7 @@ interface State {
 const Ctx = createContext<PlayerCtx | null>(null);
 
 export function SpotifyPlayerProvider({ children }: { children: ReactNode }) {
-  const { accessToken, status } = useSpotifyAuth();
-  const accessTokenRef = useRef<string | null>(null);
-  accessTokenRef.current = accessToken;
+  const { status } = useSpotifyAuth();
 
   const [state, setState] = useState<State>({
     ready: false,
@@ -61,9 +66,31 @@ export function SpotifyPlayerProvider({ children }: { children: ReactNode }) {
   const readyPromiseRef = useRef<Promise<void> | null>(null);
   const readyResolveRef = useRef<(() => void) | null>(null);
   const readyRejectRef = useRef<((e: Error) => void) | null>(null);
+  // Bekleyen/süren ısınma transferi; play() ile yarışıp şarkıyı durdurmasın.
+  const transferRef = useRef<Promise<void> | null>(null);
+  const waitingPlaysRef = useRef(0);
+  // Çalıcıda yüklü parça. Spotify bölgeye göre başka bir URI'ye yönlendirebilir,
+  // o yüzden istenen ve gerçek URI ayrı tutulur.
+  const loadedRef = useRef<{ requested: string; actual: string } | null>(null);
+
+  function resetReady() {
+    const p = new Promise<void>((resolve, reject) => {
+      readyResolveRef.current = resolve;
+      readyRejectRef.current = reject;
+    });
+    p.catch(() => {
+      /* bekleyen yoksa unhandled rejection olmasın */
+    });
+    readyPromiseRef.current = p;
+  }
+
+  // SDK script'ini token beklerken paralel indir.
+  useEffect(() => {
+    if (status === "loading") void loadSdk().catch(() => {});
+  }, [status]);
 
   useEffect(() => {
-    if (status !== "connected" || !accessToken) {
+    if (status !== "connected") {
       setState({ ready: false, deviceId: null, error: null, notPremium: false });
       readyPromiseRef.current = null;
       readyResolveRef.current = null;
@@ -71,17 +98,14 @@ export function SpotifyPlayerProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    readyPromiseRef.current = new Promise<void>((resolve, reject) => {
-      readyResolveRef.current = resolve;
-      readyRejectRef.current = reject;
-    });
+    resetReady();
 
     let disposed = false;
     let player: SpotifyPlayer | null = null;
 
     (async () => {
       try {
-        player = await createPlayer(() => accessTokenRef.current);
+        player = await createPlayer(() => getValidToken());
         if (disposed) {
           player.disconnect();
           return;
@@ -97,20 +121,28 @@ export function SpotifyPlayerProvider({ children }: { children: ReactNode }) {
             error: null,
             notPremium: false,
           });
-          readyResolveRef.current?.();
           // Pre-warm: silently transfer so Spotify treats us as active device.
-          const token = accessTokenRef.current;
-          if (token) {
-            void transferPlayback({
-              accessToken: token,
-              deviceId: d.device_id,
-            }).catch(() => {
-              /* play() has a 404 fallback */
-            });
+          // Skipped when a play is already queued — that call activates us.
+          if (waitingPlaysRef.current === 0) {
+            transferRef.current = getValidToken()
+              .then((token) =>
+                token
+                  ? transferPlayback({
+                      accessToken: token,
+                      deviceId: d.device_id,
+                    })
+                  : undefined,
+              )
+              .catch(() => {
+                /* play() has a 404 fallback */
+              });
           }
+          readyResolveRef.current?.();
         });
         player.addListener("not_ready", () => {
           deviceIdRef.current = null;
+          loadedRef.current = null;
+          resetReady();
           setState((s) => ({ ...s, ready: false, deviceId: null }));
         });
         player.addListener("initialization_error", (data) => {
@@ -151,26 +183,69 @@ export function SpotifyPlayerProvider({ children }: { children: ReactNode }) {
       }
       playerRef.current = null;
       deviceIdRef.current = null;
+      loadedRef.current = null;
+      transferRef.current = null;
     };
-  }, [status, accessToken]);
+  }, [status]);
 
   async function waitReady(): Promise<void> {
     if (!readyPromiseRef.current)
       throw new Error("Spotify bağlantısı yok");
-    await readyPromiseRef.current;
+    waitingPlaysRef.current += 1;
+    let timer: number | undefined;
+    try {
+      await Promise.race([
+        readyPromiseRef.current,
+        new Promise<never>((_, reject) => {
+          timer = window.setTimeout(
+            () => reject(new Error("Spotify çalıcısı yanıt vermedi")),
+            READY_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      window.clearTimeout(timer);
+      waitingPlaysRef.current -= 1;
+    }
+  }
+
+  /** Resolves once the requested track is really playing on this device. */
+  async function waitAudible(
+    sdk: SpotifyPlayer,
+    trackUri: string,
+    previousUri: string | null,
+  ): Promise<void> {
+    const deadline = Date.now() + AUDIBLE_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const cs = await sdk.getCurrentState();
+      const uri = cs?.track_window?.current_track?.uri;
+      if (cs && uri && !cs.paused && (uri === trackUri || uri !== previousUri)) {
+        loadedRef.current = { requested: trackUri, actual: uri };
+        return;
+      }
+      await sleep(80);
+    }
+    throw new Error("Ses başlamadı, tekrar dokun");
   }
 
   async function play(trackUri: string, positionMs: number): Promise<void> {
     await waitReady();
-    const token = accessTokenRef.current;
     const deviceId = deviceIdRef.current;
     const sdk = playerRef.current;
-    if (!token || !deviceId || !sdk) throw new Error("Player hazır değil");
+    if (!deviceId || !sdk) throw new Error("Player hazır değil");
 
     // Fast path: same URI already loaded → SDK seek + resume (no REST).
+    let previousUri: string | null = null;
     try {
       const cs = await sdk.getCurrentState();
-      if (cs && cs.track_window?.current_track?.uri === trackUri) {
+      previousUri = cs?.track_window?.current_track?.uri ?? null;
+      const loaded = loadedRef.current;
+      if (
+        cs &&
+        (previousUri === trackUri ||
+          (loaded?.requested === trackUri && loaded.actual === previousUri))
+      ) {
+        loadedRef.current = { requested: trackUri, actual: previousUri! };
         await sdk.seek(positionMs);
         if (cs.paused) await sdk.resume();
         return;
@@ -179,8 +254,14 @@ export function SpotifyPlayerProvider({ children }: { children: ReactNode }) {
       /* fall through to slow path */
     }
 
-    const doPlay = () =>
-      startPlayback({ accessToken: token, deviceId, trackUri, positionMs });
+    loadedRef.current = null;
+    await transferRef.current;
+    transferRef.current = null;
+
+    const token = await getValidToken();
+    if (!token) throw new Error("Spotify bağlantısı yok");
+    const doPlay = (accessToken = token) =>
+      startPlayback({ accessToken, deviceId, trackUri, positionMs });
 
     try {
       await doPlay();
@@ -188,12 +269,18 @@ export function SpotifyPlayerProvider({ children }: { children: ReactNode }) {
       const msg = e instanceof Error ? e.message : String(e);
       if (/\b404\b/.test(msg) || /NO_ACTIVE_DEVICE/.test(msg)) {
         await transferPlayback({ accessToken: token, deviceId });
-        await new Promise((r) => setTimeout(r, 200));
+        await sleep(200);
         await doPlay();
+      } else if (/failed 401\b/.test(msg)) {
+        const fresh = await getValidToken(true);
+        if (!fresh) throw new Error("Spotify bağlantısı yok");
+        await doPlay(fresh);
       } else {
         throw e;
       }
     }
+    await waitAudible(sdk, trackUri, previousUri);
+    setState((s) => (s.error ? { ...s, error: null } : s));
   }
 
   function activateElement(): void {
@@ -215,7 +302,10 @@ export function SpotifyPlayerProvider({ children }: { children: ReactNode }) {
 
   async function getPosition(): Promise<number | null> {
     const s = await playerRef.current?.getCurrentState();
-    return s?.position ?? null;
+    // Parça değişirken SDK kısa süre önceki şarkının konumunu bildirir.
+    if (!s || s.track_window?.current_track?.uri !== loadedRef.current?.actual)
+      return null;
+    return s.position;
   }
 
   const value: PlayerCtx = {
