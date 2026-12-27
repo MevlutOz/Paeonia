@@ -67,7 +67,11 @@ export function loadSdk(): Promise<void> {
     const s = document.createElement("script");
     s.src = SDK_URL;
     s.async = true;
-    s.onerror = () => reject(new Error("Spotify SDK script yüklenemedi"));
+    s.onerror = () => {
+      sdkPromise = null; // sonraki deneme script'i yeniden yüklesin
+      s.remove();
+      reject(new Error("Spotify SDK script yüklenemedi"));
+    };
     document.body.appendChild(s);
   });
   return sdkPromise;
@@ -78,7 +82,7 @@ export function loadSdk(): Promise<void> {
  * yields a fresh access token (called by SDK before each privileged action).
  */
 export async function createPlayer(
-  getToken: () => string | null,
+  getToken: () => Promise<string | null>,
 ): Promise<SpotifyPlayer> {
   await loadSdk();
   if (!window.Spotify) throw new Error("Spotify SDK hazır değil");
@@ -86,8 +90,13 @@ export async function createPlayer(
     name: "Paeonia 🌹",
     volume: 0.85,
     getOAuthToken: (cb) => {
-      const t = getToken();
-      if (t) cb(t);
+      getToken()
+        .then((t) => {
+          if (t) cb(t);
+        })
+        .catch(() => {
+          /* SDK kendi authentication_error olayını üretir */
+        });
     },
   });
   const ok = await player.connect();

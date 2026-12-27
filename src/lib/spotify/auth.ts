@@ -8,7 +8,8 @@
  * Spec: docs/superpowers/specs/2026-05-24-anilar-sarki-trim-design.md §8
  */
 
-const SCOPE = "streaming user-read-email user-read-private";
+const SCOPE =
+  "streaming user-read-email user-read-private user-modify-playback-state";
 const TOKEN_ENDPOINT = "https://accounts.spotify.com/api/token";
 const AUTHORIZE_ENDPOINT = "https://accounts.spotify.com/authorize";
 
@@ -26,6 +27,17 @@ export interface TokenResponse {
   expires_in: number; // seconds
   token_type: "Bearer";
   scope: string;
+}
+
+/** Token endpoint error; `code` is Spotify's error field (e.g. invalid_grant). */
+export class SpotifyAuthError extends Error {
+  constructor(
+    message: string,
+    readonly code: string | null,
+  ) {
+    super(message);
+    this.name = "SpotifyAuthError";
+  }
 }
 
 /** Base64url encode a byte array (no padding, URL-safe alphabet). */
@@ -127,7 +139,16 @@ export async function refresh(refreshToken: string): Promise<TokenResponse> {
   });
   if (!res.ok) {
     const txt = await res.text();
-    throw new Error(`Spotify token refresh failed: ${res.status} ${txt}`);
+    let code: string | null = null;
+    try {
+      code = (JSON.parse(txt) as { error?: string }).error ?? null;
+    } catch {
+      /* gövde JSON değil */
+    }
+    throw new SpotifyAuthError(
+      `Spotify token refresh failed: ${res.status} ${txt}`,
+      code,
+    );
   }
   return (await res.json()) as TokenResponse;
 }

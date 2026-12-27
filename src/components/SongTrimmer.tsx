@@ -37,7 +37,8 @@ function fmt(ms: number): string {
 
 /**
  * Dual-handle slider over the full song timeline. User picks a 5-30 second
- * window; ▶ Önizle plays it (loops back to start when the window ends).
+ * window. The song starts playing as soon as the trimmer opens, so later
+ * previews are a local seek instead of a network round-trip.
  */
 export function SongTrimmer({
   trackUri,
@@ -71,59 +72,85 @@ export function SongTrimmer({
 
   const player = useSpotifyPlayer();
   const previewPollRef = useRef<number | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  // Her başlat/durdur sayacı artırır; geç dönen eski play() sonucu yok sayılır.
+  const runRef = useRef(0);
+  const activeRef = useRef(false);
 
   const widthSpan = Math.max(durationMs, 1);
   const startPct = (startMs / widthSpan) * 100;
   const endPct = (endMs / widthSpan) * 100;
   const lengthMs = endMs - startMs;
 
-  function stopPreview() {
+  function clearPoll() {
     if (previewPollRef.current !== null) {
       window.clearInterval(previewPollRef.current);
       previewPollRef.current = null;
     }
-    void player.pause().catch(() => {});
-    setPreviewing(false);
   }
 
-  useEffect(() => {
-    return () => stopPreview();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  function stopPreview() {
+    runRef.current += 1;
+    activeRef.current = false;
+    clearPoll();
+    void player.pause().catch(() => {});
+    setPreviewing(false);
+    setPreviewStarting(false);
+  }
 
   // When user moves a handle while previewing, restart preview so they hear
   // the new window — but only after a short debounce.
   useEffect(() => {
-    if (!previewing) return;
+    if (!activeRef.current) return;
     const id = window.setTimeout(() => {
       void startPreview();
-    }, 250);
+    }, 120);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startMs, endMs]);
 
+  // "Seç"e basılınca şarkı hemen çalsın; kapanınca sussun.
+  useEffect(() => {
+    void startPreview();
+    return () => stopPreview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   async function startPreview() {
-    if (previewStarting) return;
+    const run = ++runRef.current;
+    activeRef.current = true;
+    clearPoll();
     setPreviewStarting(true);
+    setPreviewError(null);
     try {
       // player.play() awaits SDK ready internally — safe to call before ready.
       await player.play(trackUri, startMs);
+      if (run !== runRef.current) {
+        // Biz beklerken durduruldu: geç başlayan sesi kapat.
+        if (!activeRef.current) void player.pause().catch(() => {});
+        return;
+      }
       setPreviewing(true);
-      if (previewPollRef.current !== null)
-        window.clearInterval(previewPollRef.current);
       previewPollRef.current = window.setInterval(async () => {
         const pos = await player.getPosition();
-        if (pos === null) return;
-        if (pos >= endMs) {
-          await player.pause();
-          stopPreview();
-        }
+        if (pos === null || run !== runRef.current) return;
+        if (pos >= endMs) stopPreview();
       }, 250);
     } catch (e) {
+      if (run !== runRef.current) return;
       console.warn("Preview play failed:", e);
+      activeRef.current = false;
       setPreviewing(false);
+      const msg = e instanceof Error ? e.message : "";
+      setPreviewError(
+        /failed 403\b/.test(msg)
+          ? "Spotify önizlemeye izin vermedi (Premium ya da yeniden bağlanma gerekebilir)."
+          : /^Spotify play failed|^Transfer failed|fetch/i.test(msg)
+          ? "Önizleme başlatılamadı, tekrar dene."
+          : msg || "Önizleme başlatılamadı, tekrar dene.",
+      );
     } finally {
-      setPreviewStarting(false);
+      if (run === runRef.current) setPreviewStarting(false);
     }
   }
 
@@ -287,10 +314,9 @@ export function SongTrimmer({
           onClick={() => {
             // Synchronously unlock iOS Safari's audio element inside the gesture.
             player.activateElement();
-            if (previewing) stopPreview();
+            if (previewing || previewStarting) stopPreview();
             else void startPreview();
           }}
-          disabled={previewStarting}
           className={clsx(
             "mt-2 w-full py-2 rounded-full font-medium text-sm",
             "bg-aphrodite-dark/85 text-white disabled:opacity-70",
@@ -299,7 +325,7 @@ export function SongTrimmer({
           {previewing
             ? `❚❚ Durdur`
             : previewStarting
-            ? "Hazırlanıyor…"
+            ? "Başlıyor…"
             : `▶ Önizle (${Math.round(lengthMs / 1000)} sn)`}
         </button>
         {player.notPremium && (
@@ -307,8 +333,10 @@ export function SongTrimmer({
             Önizleme için Spotify Premium gerekiyor 🌹
           </p>
         )}
-        {player.error && (
-          <p className="text-xs text-red-600 text-center mt-1">{player.error}</p>
+        {!player.notPremium && (previewError ?? player.error) && (
+          <p className="text-xs text-red-600 text-center mt-1">
+            {previewError ?? player.error}
+          </p>
         )}
       </div>
 
